@@ -1,0 +1,71 @@
+# One-command local setup:  docker compose up --build
+# Dashboard: http://localhost:8080   API/ingest: http://localhost:8080/hook/<slug>
+# Test inbox (password reset emails): http://localhost:8025
+name: hookrelay
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: hookrelay
+      POSTGRES_PASSWORD: hookrelay
+      POSTGRES_DB: hookrelay
+    ports: ["5434:5432"]   # host 5434 to avoid clashing with a local Postgres
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hookrelay"]
+      interval: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    ports: ["6380:6379"]   # host 6380 to avoid clashing with a local Redis
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 20
+
+  # Fake inbox for local testing: catches every email, nothing leaves your machine
+  mailpit:
+    image: axllent/mailpit:latest
+    ports: ["8025:8025"]
+
+  api:
+    build: ./server
+    environment: &serverenv
+      DATABASE_URL: postgres://hookrelay:hookrelay@postgres:5432/hookrelay
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: local-dev-secret-change-me
+      # Set PUBLIC_API_URL in .env (e.g. your ngrok domain) so ingest URLs in the dashboard are public
+      PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:8080}
+      INTERNAL_API_URL: http://api:4000
+      CORS_ORIGINS: http://localhost:8080
+      RUN_WORKER: "false"
+      ALLOW_PRIVATE_TARGETS: "true"
+      APP_URL: http://localhost:8080
+      # Email settings come from a root .env file (git-ignored) so the API key never lands in git.
+      # Without .env, emails go to the local Mailpit inbox.
+      MAIL_DRIVER: ${MAIL_DRIVER:-mailpit}
+      MAILPIT_URL: http://mailpit:8025
+      MAIL_FROM: ${MAIL_FROM:-no-reply@hookrelay.local}
+      BREVO_API_KEY: ${BREVO_API_KEY:-}
+      MAIL_FROM_NAME: ${MAIL_FROM_NAME:-HookRelay}
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  worker:
+    build: ./server
+    command: ["node", "src/worker.js"]
+    environment: *serverenv
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  web:
+    build: ./web
+    ports: ["8080:80"]
+    depends_on: [api]
+
+volumes:
+  pgdata:
